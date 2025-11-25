@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบค้นหาและตรวจสอบระวางแผนที่ (Map Sheet Finder)</title>
+    
+    <!-- 1. Import CSS Libraries (Removed integrity for better local compatibility) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css" />
+    
+    <!-- 2. Custom Styles -->
+    <style>
+        body { font-family: 'Sarabun', sans-serif; }
+        
+        .mapsheet-label {
+            background: transparent;
+            border: none;
+            box-shadow: none;
+            color: #d9480f; 
+            font-weight: bold;
+            text-align: center;
+            text-shadow: 2px 2px 0px white, -1px -1px 0 white, 1px -1px 0 white, -1px 1px 0 white, 1px 1px 0 white;
+            white-space: nowrap;
+            transition: opacity 0.2s ease, font-size 0.2s ease;
+            pointer-events: none;
+        }
+        
+        .leaflet-popup-content-wrapper { border-radius: 8px; font-family: 'Sarabun', sans-serif; }
+        
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .animate-spin { animation: spin 1s linear infinite; }
+        .animate-fade-in { animation: fadeIn 0.3s ease-in; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
+
+        /* Fix for Leaflet controls visibility */
+        .leaflet-control-container .leaflet-top, 
+        .leaflet-control-container .leaflet-bottom {
+            z-index: 1000;
+        }
+    </style>
+
+    <!-- 3. Import JS Libraries -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
+    <script src="https://unpkg.com/@turf/turf/turf.min.js"></script>
+</head>
+<body class="bg-gray-100 h-screen w-screen overflow-hidden">
+    
+    <div id="root" class="h-full w-full"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useMemo } = React;
+
+        // --- ICONS ---
+        const IconMap = ({size=20, className=""}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>;
+        const IconSearch = ({size=20, className=""}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>;
+        const IconLayers = ({size=20, className=""}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>;
+        const IconDatabase = ({size=20, className=""}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>;
+        const IconTrash = ({size=20, className=""}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>;
+        const IconMenu = ({size=20, className=""}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>;
+        const IconX = ({size=20, className=""}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
+        const IconLocate = ({size=20, className=""}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3"/></svg>;
+        const IconLoader = ({size=20, className=""}) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`${className} animate-spin`}><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>;
+
+        // --- CONSTANTS & UTILS ---
+        const FALLBACK_GEOJSON = { "type": "FeatureCollection", "features": [] };
+        const FALLBACK_ADMINISTRATIVE_DATA = [];
+
+        // ฟังก์ชันช่วยอ่านค่าจาก Object แบบไม่สนใจตัวพิมพ์เล็ก/ใหญ่ (Case-Insensitive)
+        const getVal = (obj, key) => {
+            if (!obj) return "";
+            if (obj[key]) return obj[key]; // ตรงตัว
+            if (obj[key.toLowerCase()]) return obj[key.toLowerCase()]; // ตัวเล็ก
+            if (obj[key.toUpperCase()]) return obj[key.toUpperCase()]; // ตัวใหญ่
+            return "";
+        };
+
+        const App = () => {
+            const [map, setMap] = useState(null);
+            const [baseLayer, setBaseLayer] = useState('osm');
+            const [showTopoLayer, setShowTopoLayer] = useState(true);
+            const [sidebarOpen, setSidebarOpen] = useState(true);
+            
+            const [geoJsonData, setGeoJsonData] = useState(null);
+            const [administrativeData, setAdministrativeData] = useState(null);
+            const [isDataLoading, setIsDataLoading] = useState(true);
+            const [loadError, setLoadError] = useState(null);
+            
+            const [searchQuery, setSearchQuery] = useState('');
+            const [searchResults, setSearchResults] = useState([]);
+            const [isSearching, setIsSearching] = useState(false);
+
+            const [selectedProv, setSelectedProv] = useState('');
+            const [selectedDist, setSelectedDist] = useState('');
+            const [selectedSubd, setSelectedSubd] = useState('');
+            const [queryResults, setQueryResults] = useState(null);
+
+            const mapRef = useRef(null);
+            const topoLayerRef = useRef(null);
+            const searchTimeoutRef = useRef(null);
+            const geoJsonDataRef = useRef(null);
+
+            // --- 1. DATA LOADING ---
+            useEffect(() => {
+                const loadData = async () => {
+                    setIsDataLoading(true);
+                    
+                    // 1. Load GeoJSON
+                    try {
+                        const geoRes = await fetch('./data/l7018_index.json');
+                        if(geoRes.ok) {
+                            const text = await geoRes.text();
+                            try {
+                                const data = JSON.parse(text);
+                                setGeoJsonData(data);
+                                geoJsonDataRef.current = data;
+                            } catch (e) {
+                                // Auto-fix for malformed JSON (missing brackets)
+                                try {
+                                    const cleanText = text.trim().replace(/,\s*$/, "");
+                                    const fixedData = JSON.parse(`[${cleanText}]`);
+                                    const finalData = Array.isArray(fixedData) ? { "type": "FeatureCollection", "features": fixedData } : fixedData;
+                                    setGeoJsonData(finalData);
+                                    geoJsonDataRef.current = finalData;
+                                } catch(e2) { console.warn("GeoJSON auto-fix failed"); }
+                            }
+                        }
+                    } catch(e) { console.warn("GeoJSON fetch failed", e); }
+
+                    // 2. Load Admin Data
+                    try {
+                        const adminRes = await fetch('./data/administrative_data.json');
+                        if(adminRes.ok) {
+                            const text = await adminRes.text();
+                            try {
+                                setAdministrativeData(JSON.parse(text));
+                            } catch (e) {
+                                // Auto-fix for malformed JSON
+                                try {
+                                    const cleanText = text.trim().replace(/,\s*$/, "");
+                                    setAdministrativeData(JSON.parse(`[${cleanText}]`));
+                                } catch(e2) { 
+                                    console.warn("Admin Data auto-fix failed");
+                                    setLoadError("ไฟล์ข้อมูลตารางมีรูปแบบไม่ถูกต้อง");
+                                }
+                            }
+                        }
+                    } catch(e) { console.warn("Admin Data fetch failed", e); }
+
+                    setIsDataLoading(false);
+                };
+                loadData();
+            }, []);
+
+            // --- 2. MAP INIT (แยกส่วนจาก Data Loading เพื่อให้ Map ขึ้นทันที) ---
+            useEffect(() => {
+                if (!mapRef.current || map) return;
+
+                // สร้างแผนที่
+                const mapInstance = L.map(mapRef.current).setView([13.7649, 100.5383], 9);
+                
+                // ย้าย Zoom Control
+                mapInstance.zoomControl.setPosition('topright');
+
+                // สร้าง Layer Group สำหรับวาด
+                const drawnItems = new L.FeatureGroup();
+                mapInstance.addLayer(drawnItems);
+
+                // เพิ่มเครื่องมือวาด
+                if(L.Control && L.Control.Draw) {
+                    const drawControl = new L.Control.Draw({
+                        edit: { featureGroup: drawnItems },
+                        draw: { polygon: true, polyline: true, rectangle: false, circle: true, marker: true, circlemarker: false }
+                    });
+                    mapInstance.addControl(drawControl);
+
+                    mapInstance.on(L.Draw.Event.CREATED, (e) => {
+                        drawnItems.addLayer(e.layer);
+                        setTimeout(() => checkIntersection(e.layer), 100);
+                    });
+                }
+
+                // จัดการ Label ตาม Zoom
+                const updateLabelSize = () => {
+                    const zoom = mapInstance.getZoom();
+                    let size = 10 + (zoom - 8) * 2;
+                    if (size < 8) size = 8;
+                    document.documentElement.style.setProperty('--label-font-size', `${size}px`);
+                    
+                    const labels = document.querySelectorAll('.mapsheet-label');
+                    labels.forEach(el => {
+                        el.style.fontSize = `${size}px`;
+                        el.style.opacity = (zoom >= 9) ? '1' : '0';
+                    });
+                };
+                mapInstance.on('zoomend', updateLabelSize);
+                
+                setMap(mapInstance);
+                return () => mapInstance.remove();
+            }, []);
+
+            // --- 3. MANAGE LAYERS (แยก Effect) ---
+            // จัดการ Base Layer (OSM/Satellite)
+            useEffect(() => {
+                if (!map) return;
+                // ลบเฉพาะ TileLayer ที่ไม่ใช่ Overlay
+                map.eachLayer(l => { if (l instanceof L.TileLayer && l !== topoLayerRef.current) map.removeLayer(l); });
+                
+                if (baseLayer === 'osm') {
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(map);
+                } else {
+                    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: 'Tiles © Esri' }).addTo(map);
+                }
+            }, [map, baseLayer]);
+
+            // จัดการ Topo Layer (L7018)
+            useEffect(() => {
+                if (!map) return;
+                
+                if (topoLayerRef.current) {
+                    map.removeLayer(topoLayerRef.current);
+                    topoLayerRef.current = null;
+                }
+
+                if (showTopoLayer && geoJsonData && geoJsonData.features) {
+                    topoLayerRef.current = L.geoJSON(geoJsonData, {
+                        style: { color: "#ff7800", weight: 1, opacity: 0.6, fillOpacity: 0.0 },
+                        onEachFeature: (feature, layer) => {
+                            const sheet = getVal(feature.properties, 'MAPSHEET');
+                            const name = getVal(feature.properties, 'NAME');
+                            if (layer.bindTooltip) {
+                                layer.bindTooltip(
+                                    `<div>${sheet}<br/><span style="font-weight:normal">${name}</span></div>`,
+                                    { permanent: true, direction: "center", className: "mapsheet-label" }
+                                );
+                            }
+                        }
+                    }).addTo(map);
+                    // เรียก Zoom event หนึ่งครั้งเพื่อซ่อน/แสดง label ตาม zoom เริ่มต้น
+                    map.fire('zoomend');
+                }
+            }, [map, showTopoLayer, geoJsonData]);
+
+            // --- 4. INTERSECTION LOGIC ---
+            const checkIntersection = (layer) => {
+                if (!window.turf || !geoJsonDataRef.current) return;
+                const currentData = geoJsonDataRef.current;
+                let intersectInfo = [];
+                let drawnGeoJSON = layer.toGeoJSON();
+
+                if (layer instanceof L.Circle) {
+                    const center = [layer.getLatLng().lng, layer.getLatLng().lat];
+                    const radius = layer.getRadius() / 1000; 
+                    const options = {steps: 64, units: 'kilometers'};
+                    drawnGeoJSON = turf.circle(center, radius, options);
+                }
+
+                if(currentData.features) {
+                    currentData.features.forEach(feature => {
+                        try {
+                            let doesIntersect = false;
+                            if (drawnGeoJSON.geometry.type === "Point") {
+                                doesIntersect = turf.booleanPointInPolygon(drawnGeoJSON, feature);
+                            } else {
+                                doesIntersect = turf.booleanIntersects(drawnGeoJSON, feature);
+                            }
+                            if (doesIntersect) intersectInfo.push(feature.properties);
+                        } catch (e) {}
+                    });
+                }
+
+                if (intersectInfo.length > 0) {
+                    const contentRows = intersectInfo.map(p => 
+                        `<div class="mb-2 border-b pb-2 last:border-0">
+                            <div class="text-orange-600 font-bold text-lg">${getVal(p, 'MAPSHEET')}</div>
+                            <div class="text-gray-700 text-sm">${getVal(p, 'NAME')}</div>
+                        </div>`
+                    ).join('');
+                    layer.bindPopup(`<div class="font-sarabun p-1"><div class="font-bold text-gray-900 mb-2 bg-yellow-100 p-2 rounded">⚠️ พบ ${intersectInfo.length} ระวาง</div><div class="max-h-40 overflow-y-auto custom-scrollbar">${contentRows}</div></div>`).openPopup();
+                } else {
+                    layer.bindPopup(`ไม่พบระวางแผนที่`).openPopup();
+                }
+            };
+
+            // --- 5. DROPDOWN LOGIC ---
+            const dataToUse = administrativeData || [];
+            
+            const provinces = useMemo(() => [...new Set(dataToUse.map(d => getVal(d, 'PROV_TH')))].filter(Boolean).sort(), [dataToUse]);
+            
+            const districts = useMemo(() => {
+                if (!selectedProv) return [];
+                return [...new Set(dataToUse.filter(d => getVal(d, 'PROV_TH') === selectedProv).map(d => getVal(d, 'DIST_TH')))].filter(Boolean).sort();
+            }, [selectedProv, dataToUse]);
+
+            const subdistricts = useMemo(() => {
+                if (!selectedDist) return [];
+                return [...new Set(dataToUse.filter(d => getVal(d, 'PROV_TH') === selectedProv && getVal(d, 'DIST_TH') === selectedDist).map(d => getVal(d, 'SUBD_TH')))].filter(Boolean).sort();
+            }, [selectedProv, selectedDist, dataToUse]);
+
+            const handleTableQuery = () => {
+                let filtered = dataToUse;
+                if (selectedProv) filtered = filtered.filter(d => getVal(d, 'PROV_TH') === selectedProv);
+                if (selectedDist) filtered = filtered.filter(d => getVal(d, 'DIST_TH') === selectedDist);
+                if (selectedSubd) filtered = filtered.filter(d => getVal(d, 'SUBD_TH') === selectedSubd);
+
+                const uniqueSheets = [];
+                const seen = new Set();
+                filtered.forEach(item => {
+                    const sheetKey = getVal(item, 'MAPSHEET'); 
+                    if (sheetKey && !seen.has(sheetKey)) {
+                        seen.add(sheetKey);
+                        uniqueSheets.push({
+                            MAPSHEET: sheetKey,
+                            SHEET_NAME: getVal(item, 'SHEET_NAME'),
+                            THAI_NAME: getVal(item, 'THAI_NAME'),
+                            MAP250K: getVal(item, 'MAP250K')
+                        });
+                    }
+                });
+                uniqueSheets.sort((a, b) => (a.MAPSHEET || "").localeCompare(b.MAPSHEET || ""));
+                setQueryResults(uniqueSheets);
+            };
+
+            // Search Logic
+            useEffect(() => {
+                if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+                if (searchQuery.trim().length > 2) { 
+                    setIsSearching(true);
+                    searchTimeoutRef.current = setTimeout(async () => {
+                        try {
+                            const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(searchQuery)}&countrycodes=th&limit=5`);
+                            setSearchResults(await res.json());
+                        } catch (e) {} finally { setIsSearching(false); }
+                    }, 800); 
+                } else { setSearchResults([]); setIsSearching(false); }
+            }, [searchQuery]);
+
+            const selectPlace = (p) => {
+                if (!map) return;
+                const lat = parseFloat(p.lat), lon = parseFloat(p.lon);
+                map.setView([lat, lon], 14);
+                const mk = L.marker([lat, lon]).addTo(map);
+                setTimeout(() => checkIntersection(mk), 100);
+                setSearchResults([]); 
+            };
+
+            // --- RENDER ---
+            return (
+                <div className="flex flex-col md:flex-row h-screen w-screen overflow-hidden font-sans bg-gray-100">
+                    {/* SIDEBAR */}
+                    <div className={`bg-white shadow-2xl z-[2000] flex flex-col w-full md:w-[400px] h-[50vh] md:h-full absolute md:relative transition-transform duration-300 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full md:-translate-x-[400px]'} border-r border-gray-200`}>
+                        
+                        <div className="p-4 bg-gradient-to-r from-blue-900 to-blue-700 text-white flex justify-between items-center sticky top-0 z-10 shadow-md">
+                            <div className="flex items-center gap-2"><IconMap size={24}/><span className="font-bold text-lg">Map Finder & Query</span></div>
+                            <button onClick={() => setSidebarOpen(false)} className="md:hidden p-1 hover:bg-white/20 rounded"><IconX size={20}/></button>
+                        </div>
+
+                        <div className="p-4 space-y-6 overflow-y-auto flex-1 pb-20">
+                            
+                            {isDataLoading && <div className="bg-yellow-50 border border-yellow-200 text-yellow-800 p-2 rounded text-xs flex items-center gap-2 animate-pulse"><IconLoader size={14}/> กำลังโหลดข้อมูล...</div>}
+                            {loadError && <div className="bg-red-50 border border-red-200 text-red-800 p-2 rounded text-xs">{loadError}</div>}
+
+                            <div className="bg-white p-4 rounded-xl border shadow-sm">
+                                <h3 className="font-bold flex items-center gap-2 mb-3 text-gray-700 border-b pb-2"><IconLayers size={18} className="text-blue-600"/> ชั้นข้อมูล</h3>
+                                <div className="space-y-3">
+                                    <select className="w-full border p-2 rounded-lg text-sm bg-gray-50" value={baseLayer} onChange={e => setBaseLayer(e.target.value)}><option value="osm">OpenStreetMap</option><option value="satellite">Satellite</option></select>
+                                    <div className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showTopoLayer} onChange={e => setShowTopoLayer(e.target.checked)} /> ดัชนีระวาง L7018</div>
+                                </div>
+                            </div>
+
+                            <div className="bg-white p-4 rounded-xl border shadow-sm relative">
+                                <h3 className="font-bold flex items-center gap-2 mb-3 text-gray-700 border-b pb-2"><IconSearch size={18} className="text-blue-600"/> ค้นหาสถานที่</h3>
+                                <input className="w-full border p-2 pl-3 rounded text-sm" placeholder="พิมพ์ชื่อสถานที่..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
+                                {searchResults.length > 0 && <ul className="absolute w-full bg-white border rounded shadow-xl z-50 max-h-40 overflow-y-auto">{searchResults.map((p, i) => <li key={i} className="p-2 text-sm hover:bg-blue-50 cursor-pointer" onClick={() => selectPlace(p)}>{p.display_name}</li>)}</ul>}
+                            </div>
+
+                            <div className="bg-white p-4 rounded-xl border shadow-sm">
+                                <h3 className="font-bold flex items-center gap-2 mb-3 text-blue-800 border-b pb-2"><IconDatabase size={18} className="text-blue-600"/> ค้นหาจากขอบเขตการปกครอง</h3>
+                                <div className="space-y-3 mb-4">
+                                    <select className="w-full border p-2 rounded text-sm" value={selectedProv} onChange={e => { setSelectedProv(e.target.value); setSelectedDist(''); setSelectedSubd(''); }}><option value="">-- เลือกจังหวัด --</option>{provinces.map(p => <option key={p} value={p}>{p}</option>)}</select>
+                                    <select className="w-full border p-2 rounded text-sm" value={selectedDist} disabled={!selectedProv} onChange={e => { setSelectedDist(e.target.value); setSelectedSubd(''); }}><option value="">-- เลือกอำเภอ --</option>{districts.map(d => <option key={d} value={d}>{d}</option>)}</select>
+                                    <select className="w-full border p-2 rounded text-sm" value={selectedSubd} disabled={!selectedDist} onChange={e => setSelectedSubd(e.target.value)}><option value="">-- เลือกตำบล --</option>{subdistricts.map(s => <option key={s} value={s}>{s}</option>)}</select>
+                                </div>
+                                <div className="flex gap-2"><button className="flex-1 bg-blue-600 text-white py-2 rounded text-sm" onClick={handleTableQuery} disabled={!selectedProv}>ค้นหา</button><button className="px-4 bg-gray-100 border rounded text-sm" onClick={() => {setSelectedProv(''); setSelectedDist(''); setSelectedSubd(''); setQueryResults(null);}}>ล้างค่า</button></div>
+                                
+                                {/* 4. จำนวนผลลัพธ์ */}
+                                {queryResults && (
+                                    <div className="mt-4 border-t pt-3 animate-fade-in">
+                                        <div className="flex justify-between items-center mb-2">
+                                            <span className="text-sm font-bold text-blue-800">ผลลัพธ์: {queryResults.length} ระวาง</span>
+                                        </div>
+                                        <div className="max-h-60 overflow-y-auto border rounded">
+                                            <table className="w-full text-xs text-left">
+                                                <thead className="bg-gray-200 sticky top-0"><tr><th className="p-2">Sheet</th><th className="p-2">Name</th><th className="p-2">Thai</th></tr></thead>
+                                                <tbody>{queryResults.map((r, i) => <tr key={i} className="hover:bg-blue-50 border-b"><td className="p-2 font-bold text-blue-700">{r.MAPSHEET}</td><td className="p-2">{r.SHEET_NAME}</td><td className="p-2">{r.THAI_NAME}</td></tr>)}</tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div className="flex-1 h-[50vh] md:h-full relative z-0 bg-gray-200">
+                        <div ref={mapRef} id="map-container" className="w-full h-full" />
+                        {!sidebarOpen && <button onClick={() => setSidebarOpen(true)} className="absolute top-4 left-4 bg-white p-2 rounded shadow z-[400]"><IconMenu/></button>}
+                        <button onClick={() => map && map.locate({setView: true, maxZoom: 16})} className="absolute bottom-6 right-6 bg-white p-3 rounded-full shadow-xl z-[400]"><IconLocate/></button>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
